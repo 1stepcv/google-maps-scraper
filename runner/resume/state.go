@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
 const stateVersion = 1
@@ -152,5 +153,24 @@ func (s *State) saveLocked(completedSet map[string]struct{}) error {
 		return err
 	}
 
-	return os.Rename(tmpPath, s.path)
+	const (
+		renameRetries = 15
+		renameBackoff = 50 * time.Millisecond
+	)
+
+	var renameErr error
+	for attempt := range renameRetries {
+		renameErr = os.Rename(tmpPath, s.path)
+		if renameErr == nil {
+			return nil
+		}
+
+		time.Sleep(time.Duration(attempt+1) * renameBackoff)
+	}
+
+	if writeErr := os.WriteFile(s.path, data, 0o600); writeErr == nil {
+		return nil
+	}
+
+	return renameErr
 }

@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
 	"github.com/gosom/scrapemate"
+	"github.com/mxschmitt/playwright-go"
 
 	"github.com/gosom/google-maps-scraper/exiter"
 )
@@ -23,6 +26,7 @@ type PlaceJob struct {
 	ExtractEmail            bool
 	ExitMonitor             exiter.Exiter
 	ExtractExtraReviews     bool
+	ExtractShortLink        bool
 	WriterManagedCompletion bool
 }
 
@@ -97,6 +101,14 @@ func WithPlaceJobWriterManagedCompletion() PlaceJobOptions {
 	}
 }
 
+// WithPlaceJobShortLink enables clicking the Maps Share dialog to capture the
+// canonical https://maps.app.goo.gl/... short link for the place.
+func WithPlaceJobShortLink() PlaceJobOptions {
+	return func(j *PlaceJob) {
+		j.ExtractShortLink = true
+	}
+}
+
 func (j *PlaceJob) ProcessOnFetchError() bool {
 	return true
 }
@@ -139,6 +151,10 @@ func (j *PlaceJob) Process(ctx context.Context, resp *scrapemate.Response) (_ an
 
 	if entry.Link == "" {
 		entry.Link = j.GetURL()
+	}
+
+	if shortLink, ok := resp.Meta["short_link"].(string); ok && shortLink != "" {
+		entry.ShortLink = shortLink
 	}
 
 	// Handle RPC-based reviews
@@ -241,6 +257,12 @@ func (j *PlaceJob) BrowserActions(ctx context.Context, page scrapemate.BrowserPa
 	}
 
 	resp.Meta["json"] = raw
+
+	if j.ExtractShortLink {
+		if shortLink := extractShortLink(ctx, page); shortLink != "" {
+			resp.Meta["short_link"] = shortLink
+		}
+	}
 
 	if j.ExtractExtraReviews {
 		reviewCount := j.getReviewCount(raw)
@@ -359,6 +381,111 @@ func (j *PlaceJob) getReviewCount(data []byte) int {
 	}
 
 	return tmpEntry.ReviewCount
+}
+
+const (
+	shareButtonSelector = `button[data-value="Partager"], button[data-value="Share"], button[data-value="مشاركة"], button[aria-label="Partager"], button[aria-label="Share"], button[aria-label="مشاركة"]`
+	closeDialogSelector = `div[role="dialog"] button[aria-label="Fermer"], div[role="dialog"] button[aria-label="Close"], div[role="dialog"] button[aria-label="إغلاق"]`
+)
+
+var shortLinkRegex = regexp.MustCompile(`https://(?:maps\.app\.goo\.gl|goo\.gl/maps)/[A-Za-z0-9_-]+`)
+
+const shortLinkInputJS = `
+(function() {
+	const inputs = document.querySelectorAll('input');
+	for (const el of inputs) {
+		const val = (el.value || '').trim();
+		if (val.startsWith('https://maps.app.goo.gl/') || val.startsWith('https://goo.gl/maps/')) {
+			return val;
+		}
+	}
+	return '';
+})()
+`
+
+type shortLinkEventPage interface {
+	OnResponse(func(playwright.Response))
+	RemoveListener(name string, handler any)
+}
+
+func extractShortLink(ctx context.Context, page scrapemate.BrowserPage) string {
+	const (
+		waitButtonTimeout = 4 * time.Second
+		clickTimeout      = 3 * time.Second
+		waitLinkTimeout   = 5 * time.Second
+		pollInterval      = 150 * time.Millisecond
+		closeTimeout      = 1 * time.Second
+	)
+
+	foundCh := make(chan string, 1)
+
+	var sendOnce sync.Once
+
+	emit := func(link string) {
+		if link == "" {
+			return
+		}
+
+		sendOnce.Do(func() {
+			foundCh <- link
+		})
+	}
+
+	if rawPage, ok := page.Unwrap().(shortLinkEventPage); ok {
+		handler := func(resp playwright.Response) {
+			u := resp.URL()
+			if !strings.Contains(u, "ExM4R") && !strings.Contains(u, "shorturl") {
+				return
+			}
+
+			body, err := resp.Text()
+			if err != nil {
+				return
+			}
+
+			if match := shortLinkRegex.FindString(body); match != "" {
+				emit(match)
+			}
+		}
+
+		rawPage.OnResponse(handler)
+		defer rawPage.RemoveListener("response", handler)
+	}
+
+	if err := page.WaitForSelector(shareButtonSelector, waitButtonTimeout); err != nil {
+		return ""
+	}
+
+	if err := page.Locator(shareButtonSelector).First().Click(clickTimeout); err != nil {
+		return ""
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, waitLinkTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	var shortLink string
+
+	for shortLink == "" {
+		select {
+		case link := <-foundCh:
+			shortLink = link
+		case <-waitCtx.Done():
+			return ""
+		case <-ticker.C:
+			if raw, err := page.Eval(shortLinkInputJS); err == nil {
+				if link, ok := raw.(string); ok && link != "" {
+					shortLink = link
+				}
+			}
+		}
+	}
+
+	_ = page.Locator(closeDialogSelector).First().Click(closeTimeout)
+
+	return shortLink
 }
 
 func (j *PlaceJob) UseInResults() bool {

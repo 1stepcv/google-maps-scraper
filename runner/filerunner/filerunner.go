@@ -227,15 +227,21 @@ func (r *fileRunner) Close(context.Context) error {
 }
 
 func (r *fileRunner) seedJobOptions() []runner.SeedJobOption {
-	if !r.cfg.Resume {
-		return nil
+	var opts []runner.SeedJobOption
+
+	if r.cfg.ShortLink {
+		opts = append(opts, runner.WithSeedShortLink())
 	}
 
-	return []runner.SeedJobOption{
-		runner.WithDeterministicSeedIDs(),
-		runner.WithCompletedInputSkipper(r.resumeState.IsInputCompleted),
-		runner.WithCompletionTracker(r.resumeProgress),
+	if r.cfg.Resume {
+		opts = append(opts,
+			runner.WithDeterministicSeedIDs(),
+			runner.WithCompletedInputSkipper(r.resumeState.IsInputCompleted),
+			runner.WithCompletionTracker(r.resumeProgress),
+		)
 	}
+
+	return opts
 }
 
 func (r *fileRunner) setInput() error {
@@ -295,6 +301,11 @@ func (r *fileRunner) setWriters() error {
 			resultsWriter = r.outfile
 		}
 
+		csvColumns, colErr := parseCSVColumns(r.cfg.CSVColumns)
+		if colErr != nil {
+			return colErr
+		}
+
 		switch {
 		case r.cfg.Resume:
 			if err := r.initResume(); err != nil {
@@ -319,6 +330,10 @@ func (r *fileRunner) setWriters() error {
 					return headerErr
 				}
 
+				if len(headers) == 0 && len(csvColumns) > 0 {
+					headers = csvColumns
+				}
+
 				r.writers = append(r.writers, resume.NewCSVAppendWriter(
 					csv.NewWriter(resultsWriter),
 					writeHeader,
@@ -330,6 +345,15 @@ func (r *fileRunner) setWriters() error {
 			}
 		case r.cfg.JSON:
 			r.writers = append(r.writers, jsonwriter.NewJSONWriter(resultsWriter))
+		case len(csvColumns) > 0:
+			r.writers = append(r.writers, resume.NewCSVAppendWriter(
+				csv.NewWriter(resultsWriter),
+				true,
+				nil,
+				nil,
+				nil,
+				csvColumns,
+			))
 		default:
 			csvWriter := csvwriter.NewCsvWriter(csv.NewWriter(resultsWriter))
 			r.writers = append(r.writers, csvWriter)
@@ -357,6 +381,42 @@ func readCSVHeaders(path string) ([]string, error) {
 	}
 
 	return headers, nil
+}
+
+func parseCSVColumns(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+
+	valid := make(map[string]struct{})
+	for _, h := range (&gmaps.Entry{}).CsvHeaders() {
+		valid[h] = struct{}{}
+	}
+
+	valid["short_link"] = struct{}{}
+
+	parts := strings.Split(raw, ",")
+	cols := make([]string, 0, len(parts))
+
+	for _, part := range parts {
+		col := strings.TrimSpace(part)
+		if col == "" {
+			continue
+		}
+
+		if _, ok := valid[col]; !ok {
+			return nil, fmt.Errorf("unknown -csv-columns field %q", col)
+		}
+
+		cols = append(cols, col)
+	}
+
+	if len(cols) == 0 {
+		return nil, fmt.Errorf("-csv-columns specified no valid columns")
+	}
+
+	return cols, nil
 }
 
 func validateResumeFiles(resultsPath string) error {

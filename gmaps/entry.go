@@ -90,6 +90,7 @@ var earliestReviewPublishedAt = time.Date(2007, time.January, 1, 0, 0, 0, 0, tim
 type Entry struct {
 	ID         string              `json:"input_id"`
 	Link       string              `json:"link"`
+	ShortLink  string              `json:"short_link,omitempty"`
 	Cid        string              `json:"cid"`
 	Title      string              `json:"title"`
 	Categories []string            `json:"categories"`

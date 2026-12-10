@@ -112,10 +112,12 @@ func (w *csvAppendWriter) row(entry *gmaps.Entry) ([]string, error) {
 		return row, nil
 	}
 
-	values := make(map[string]string, len(row))
+	values := make(map[string]string, len(row)+1)
 	for i, header := range entry.CsvHeaders() {
 		values[header] = row[i]
 	}
+
+	values["short_link"] = entry.ShortLink
 
 	projected := make([]string, len(w.headers))
 	for i, header := range w.headers {

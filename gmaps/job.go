@@ -33,6 +33,7 @@ type GmapJob struct {
 	Deduper                 deduper.Deduper
 	ExitMonitor             exiter.Exiter
 	ExtractExtraReviews     bool
+	ExtractShortLink        bool
 	WriterManagedCompletion bool
 	CompletionTracker       CompletionTracker
 }
@@ -107,6 +108,13 @@ func WithExtraReviews() GmapJobOptions {
 	}
 }
 
+// WithShortLink enables capturing canonical https://maps.app.goo.gl/... share links.
+func WithShortLink() GmapJobOptions {
+	return func(j *GmapJob) {
+		j.ExtractShortLink = true
+	}
+}
+
 func WithWriterManagedCompletion() GmapJobOptions {
 	return func(j *GmapJob) {
 		j.WriterManagedCompletion = true
@@ -165,6 +173,10 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (_ any
 			jopts = append(jopts, WithPlaceJobWriterManagedCompletion())
 		}
 
+		if j.ExtractShortLink {
+			jopts = append(jopts, WithPlaceJobShortLink())
+		}
+
 		placeJob := NewPlaceJob(j.ID, j.LangCode, resp.URL, j.ExtractEmail, j.ExtractExtraReviews, jopts...)
 
 		next = append(next, placeJob)
@@ -178,6 +190,10 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (_ any
 
 				if j.WriterManagedCompletion {
 					jopts = append(jopts, WithPlaceJobWriterManagedCompletion())
+				}
+
+				if j.ExtractShortLink {
+					jopts = append(jopts, WithPlaceJobShortLink())
 				}
 
 				nextJob := NewPlaceJob(j.ID, j.LangCode, href, j.ExtractEmail, j.ExtractExtraReviews, jopts...)
@@ -230,10 +246,12 @@ func (j *GmapJob) BrowserActions(ctx context.Context, page scrapemate.BrowserPag
 
 	err = page.WaitForSelector(sel, 10*time.Second)
 
+	feedMissing := err != nil
+
 	var singlePlace bool
 
-	if err != nil {
-		waitCtx, waitCancel := context.WithTimeout(ctx, time.Second*5)
+	if feedMissing {
+		waitCtx, waitCancel := context.WithTimeout(ctx, time.Second*3)
 		defer waitCancel()
 
 		singlePlace = waitUntilURLContains(waitCtx, page, "/maps/place/")
@@ -241,7 +259,7 @@ func (j *GmapJob) BrowserActions(ctx context.Context, page scrapemate.BrowserPag
 		waitCancel()
 	}
 
-	if singlePlace {
+	if singlePlace || feedMissing {
 		resp.URL = page.URL()
 
 		var body string

@@ -23,6 +23,7 @@ type seedJobConfig struct {
 	completedInputSkipper func(string) bool
 	completionTracker     gmaps.CompletionTracker
 	deterministicIDs      bool
+	shortLink             bool
 }
 
 // SeedJobOption configures seed job creation.
@@ -46,6 +47,13 @@ func WithCompletionTracker(tracker gmaps.CompletionTracker) SeedJobOption {
 func WithDeterministicSeedIDs() SeedJobOption {
 	return func(cfg *seedJobConfig) {
 		cfg.deterministicIDs = true
+	}
+}
+
+// WithSeedShortLink enables short share link capture on all spawned place jobs.
+func WithSeedShortLink() SeedJobOption {
+	return func(cfg *seedJobConfig) {
+		cfg.shortLink = true
 	}
 }
 
@@ -150,6 +158,10 @@ func CreateSeedJobs(
 
 			if createCfg.completionTracker != nil {
 				opts = append(opts, gmaps.WithGmapCompletionTracker(createCfg.completionTracker))
+			}
+
+			if createCfg.shortLink {
+				opts = append(opts, gmaps.WithShortLink())
 			}
 
 			job = gmaps.NewGmapJob(id, langCode, query, maxDepth, email, geoCoordinates, zoom, opts...)
@@ -266,6 +278,10 @@ func CreateGridSeedJobs(
 
 			if createCfg.completionTracker != nil {
 				opts = append(opts, gmaps.WithGmapCompletionTracker(createCfg.completionTracker))
+			}
+
+			if createCfg.shortLink {
+				opts = append(opts, gmaps.WithShortLink())
 			}
 
 			job := gmaps.NewGmapJob(

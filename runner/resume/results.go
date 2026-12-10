@@ -118,7 +118,7 @@ func (s *IdentitySet) AddEntry(entry *gmaps.Entry) {
 }
 
 func entryIdentities(entry *gmaps.Entry) []string {
-	values := []string{entry.PlaceID, entry.Cid, entry.DataID, entry.Link}
+	values := []string{entry.PlaceID, entry.Cid, entry.DataID, entry.Link, entry.ShortLink}
 	identities := make([]string, 0, len(values))
 
 	for _, value := range values {
@@ -263,7 +263,7 @@ func loadCSVIdentities(r io.Reader, ids *IdentitySet) error {
 			return fmt.Errorf("read CSV row: %w", err)
 		}
 
-		addCSVValues(ids, row, indexes, "place_id", "cid", "data_id", "link")
+		addCSVValues(ids, row, indexes, "place_id", "cid", "data_id", "link", "short_link")
 	}
 
 	return nil
